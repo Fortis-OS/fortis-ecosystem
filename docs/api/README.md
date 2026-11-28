@@ -295,13 +295,14 @@ No open session, expired, or wrong code → `401`. Fifth wrong attempt closes th
     "paired_at": 1731100000,
     "last_seen": 1731110400,
     "online": true,
+    "drops_last_hour": 0,
     "request_key_fp": "a1b2c3d4e5f60718",
     "approval_key_fp": "99aa88bb77cc66dd"
   }
 ]
 ```
 
-`*_fp` = first 16 hex chars of SHA-256 of the public key.
+`*_fp` = first 16 hex chars of SHA-256 of the public key. `drops_last_hour` = how many of the device's event streams ended in the last hour (kept in memory only; a phone whose OS keeps freezing the app shows dozens).
 
 ### `DELETE /devices/{id}`
 

@@ -80,6 +80,7 @@ Expected: changing the master password re-wraps the vault key. On the phone: Set
 ### Phone never shows the prompt
 
 - `fortis status` lists the phone as **online**. If not: the app's foreground service isn't running — open the app, check battery setting is **Unrestricted**, and notifications are allowed.
+- `fortis doctor` warns **Phone link: connection dropped N times in the last hour**: the phone's OS keeps freezing the app (seen on Infinix/Tecno/itel XOS, where each stream lived ~10 s). On the phone: battery **No restrictions**, allow **auto-start**, and turn off app freezing for Fortis (XOS: Phone Master → app freeze). Every `adb install` can reset these. On the laptop, `journalctl --user -u fortis-agent -g "disconnected from events"` shows each drop and why.
 - `sudo fortis pam-enroll` was run after the most recent pairing.
 - `/etc/fortis/pam/$USER.json` is `root:root` and `0644`; `pam_fortis` ignores it otherwise:
 

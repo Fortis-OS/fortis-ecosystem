@@ -18,10 +18,10 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
       - name: cli
         working-directory: cli
-        run: cargo test
+        run: cargo clippy --all-targets -- -D warnings && cargo test
       - name: browser host
         working-directory: browser/host
-        run: cargo test
+        run: cargo clippy --all-targets -- -D warnings && cargo test
 
   extension:
     runs-on: ubuntu-latest
@@ -30,7 +30,17 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
       - run: browser/extension/build.sh
-      - run: for f in browser/extension/src/*.js; do node --check "$f"; done
+      # node --check on every script (incl. src/lock/) + eslint no-undef and friends
+      - run: browser/extension/lint.sh
+
+  desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - working-directory: desktop
+        run: npm ci && npm run build
 
   mobile-unit:
     runs-on: ubuntu-latest

@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 use crate::entries::Res;
 use crate::ipc::Client;
 
+/// A healthy phone reconnects a few times an hour at most (Wi-Fi/mobile handover, reboots).
+/// More than this means its OS keeps freezing or killing the app.
+const FLAPPING_DROPS_PER_HOUR: u64 = 6;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Level {
     Ok,
@@ -146,6 +150,18 @@ fn agent_checks(r: &mut Report) {
     }
     for d in &list {
         let name = d["name"].as_str().unwrap_or("phone");
+        let drops = d["drops_last_hour"].as_u64().unwrap_or(0);
+        if drops >= FLAPPING_DROPS_PER_HOUR {
+            r.add(
+                Level::Warn,
+                "Phone link",
+                format!(
+                    "{name}: connection dropped {drops} times in the last hour — the phone keeps \
+                     freezing Fortis; set Fortis to no battery restrictions, allow auto-start and \
+                     turn off app freezing for it in the phone's settings"
+                ),
+            );
+        }
         if d["online"].as_bool() == Some(true) {
             r.add(Level::Ok, "Phone", format!("{name}: connected"));
         } else {

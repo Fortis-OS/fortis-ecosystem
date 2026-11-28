@@ -1,7 +1,7 @@
 //! Agent → phone event stream, sudo approvals and fingerprint-confirmed
 //! sessions (API §4, §5b; security §4, §5.6).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,21 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct EventHub {
     tx: broadcast::Sender<String>,
     online: Mutex<HashMap<Uuid, usize>>,
+    /// When each device's event streams ended, over the last [`DROP_WINDOW`], so
+    /// `fortis doctor` can tell a phone that keeps getting frozen from one that's just off.
+    drops: Mutex<HashMap<Uuid, VecDeque<Instant>>>,
+}
+
+pub const DROP_WINDOW: Duration = Duration::from_secs(3600);
+const MAX_DROPS_KEPT: usize = 1000;
+
+fn prune(q: &mut VecDeque<Instant>, now: Instant) {
+    while q
+        .front()
+        .is_some_and(|t| now.duration_since(*t) > DROP_WINDOW)
+    {
+        q.pop_front();
+    }
 }
 
 impl Default for EventHub {
@@ -36,6 +51,7 @@ impl Default for EventHub {
         Self {
             tx,
             online: Mutex::new(HashMap::new()),
+            drops: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -59,13 +75,32 @@ impl EventHub {
     }
 
     pub fn disconnected(&self, id: Uuid) {
-        let mut g = lock(&self.online);
-        if let Some(n) = g.get_mut(&id) {
-            *n -= 1;
-            if *n == 0 {
-                g.remove(&id);
+        {
+            let mut g = lock(&self.online);
+            if let Some(n) = g.get_mut(&id) {
+                *n -= 1;
+                if *n == 0 {
+                    g.remove(&id);
+                }
             }
         }
+        let now = Instant::now();
+        let mut d = lock(&self.drops);
+        let q = d.entry(id).or_default();
+        prune(q, now);
+        if q.len() >= MAX_DROPS_KEPT {
+            q.pop_front();
+        }
+        q.push_back(now);
+    }
+
+    /// How many of this device's event streams ended in the last [`DROP_WINDOW`].
+    pub fn drops_last_hour(&self, id: &Uuid) -> usize {
+        let mut d = lock(&self.drops);
+        d.get_mut(id).map_or(0, |q| {
+            prune(q, Instant::now());
+            q.len()
+        })
     }
 
     pub fn is_online(&self, id: &Uuid) -> bool {
@@ -272,6 +307,20 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_are_counted_per_device() {
+        let hub = EventHub::default();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        for _ in 0..3 {
+            hub.connected(a);
+            hub.disconnected(a);
+        }
+        hub.connected(b);
+        assert_eq!(hub.drops_last_hour(&a), 3);
+        assert_eq!(hub.drops_last_hour(&b), 0);
+        assert!(hub.is_online(&b) && !hub.is_online(&a));
+    }
 
     fn device(key: &AgentKey) -> Device {
         Device {

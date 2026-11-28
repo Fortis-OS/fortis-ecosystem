@@ -173,7 +173,8 @@ class EventsService : Service() {
 
     companion object {
         private const val TAG = "FortisEvents"
-        const val CHANNEL_SERVICE = "fortis.connection"
+        const val CHANNEL_SERVICE = "fortis.connection.v2"
+        private const val OLD_CHANNEL_SERVICE = "fortis.connection"
         const val CHANNEL_SUDO = "fortis.sudo"
         const val CHANNEL_BACKUP = "fortis.backup"
         private const val NOTIF_ID = 50
@@ -201,8 +202,13 @@ class EventsService : Service() {
 
         fun channels(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(NotificationChannel(CHANNEL_SERVICE, "Connection", NotificationManager.IMPORTANCE_MIN).apply {
+            // IMPORTANCE_LOW, not MIN: XOS's freezer (Usf_Hiber) froze Fortis every ~10 s with a
+            // MIN "Fortis connected" notification. A channel's importance can't be raised after it
+            // exists, so the old MIN channel is replaced by a new id.
+            nm.deleteNotificationChannel(OLD_CHANNEL_SERVICE)
+            nm.createNotificationChannel(NotificationChannel(CHANNEL_SERVICE, "Connection", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Shown while Fortis listens for sudo requests"
+                setShowBadge(false)
             })
             nm.createNotificationChannel(NotificationChannel(CHANNEL_SUDO, "Sudo requests", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "A laptop asks you to approve sudo"

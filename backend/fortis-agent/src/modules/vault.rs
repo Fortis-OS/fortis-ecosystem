@@ -305,6 +305,7 @@ pub fn device_json(st: &Shared, d: &Device) -> Value {
         "paired_at": d.paired_at,
         "last_seen": d.last_seen,
         "online": st.events.is_online(&d.device_id),
+        "drops_last_hour": st.events.drops_last_hour(&d.device_id),
         "request_key_fp": fp(&d.request_pubkey),
         "approval_key_fp": fp(&d.approval_pubkey),
     })
