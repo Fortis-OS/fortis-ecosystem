@@ -418,7 +418,7 @@ On the phone, Android's Autofill framework calls `FortisAutofillService`; it off
 1. **Mirror** sources (Projects, Secrets, Memories) to `/mnt/FortisVault/Mirror` with `rsync --delete`.
 2. **Snapshot** daily (Projects, Secrets) and weekly on Sundays (Memories) with `--link-dest` hard links. Skipped if mirror success < 95 %.
 3. **Retention:** daily 14 days, weekly 56 days.
-4. **Off-site push** of today's snapshot to the phone's Termux `sshd` over Tailscale, with a strict known-hosts file and a dedicated key (`~/.ssh/fortis_mobile`). Remote retention 7 days.
+4. **Off-site push** of today's snapshot to the phone's Termux `sshd` over Tailscale, with a strict known-hosts file and a dedicated key (`~/.ssh/fortis_mobile`). Remote retention 7 days, hard-linked (`--link-dest`) against the newest 4 earlier snapshots the phone actually has, so a night whose phone sync failed doesn't make the next push copy everything again.
 
 The vault file is included by listing `~/.local/share/fortis` under `SECRETS` in `backup.conf`. It stays encrypted in the backup. The agent can trigger a run (`run_backup` action) and read the log tail.
 

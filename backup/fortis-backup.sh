@@ -52,6 +52,8 @@ MEMORIES=()
 MOBILE_IP=""
 MOBILE_PORT=""
 MOBILE_WAIT_MINUTES=15
+# How many of the phone's newest earlier snapshots the push hard-links against (rsync allows 20).
+REMOTE_LINK_DEST_MAX=4
 
 # shellcheck source=backup.conf
 source "$CONFIG_FILE"
@@ -609,19 +611,23 @@ if [[ -n "${MOBILE_IP:-}" && -n "${MOBILE_PORT:-}" ]]; then
     if [[ $REMOTE_AVAILABLE -eq 1 ]]; then
         log_mirror "Mobile device READY! Syncing today's snapshot..."
 
-        # Dynamically find the previous snapshot name to use for remote deduplication.
-        LATEST_LOCAL=$(find "$BACKUP_ROOT/FortisGIT/Daily" -maxdepth 1 -mindepth 1 -type d ! -name "$TODAY" 2>/dev/null | sort -r | head -n 1)
+        # Hard-link against the newest snapshots the phone actually has, not just the laptop's
+        # previous one: if a night's phone sync failed, that snapshot is missing on the phone and
+        # the next push would otherwise copy everything again. rsync takes each unchanged file
+        # from the first --link-dest that has it; a half-synced snapshot is still a valid source.
         REMOTE_LINK_DEST=()
-        if [[ -n "${LATEST_LOCAL:-}" ]]; then
-            PREV_SNAP=$(basename "$LATEST_LOCAL")
-            # Verify the previous snapshot actually exists on the mobile device before using it for hard-links
-            if ssh "${SSH_OPTS[@]}" "$MOBILE_IP" "[ -d ~/FortisVault/Daily/$PREV_SNAP ]" 2>/dev/null; then
-                # --link-dest path is evaluated relative to the destination directory
-                REMOTE_LINK_DEST=("--link-dest=../$PREV_SNAP")
-                log_mirror "Using remote deduplication against previous snapshot: $PREV_SNAP"
-            else
-                log_mirror "Previous snapshot '$PREV_SNAP' not found on mobile device; performing full sync."
-            fi
+        REMOTE_SNAPS=$(ssh "${SSH_OPTS[@]}" "$MOBILE_IP" "ls -1 ~/FortisVault/Daily 2>/dev/null" 2>/dev/null \
+            | tr -d '\r' | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' | grep -vx "$TODAY" | sort -r \
+            | head -n "$REMOTE_LINK_DEST_MAX" || true)
+        while IFS= read -r SNAP; do
+            [[ -n "$SNAP" ]] || continue
+            # --link-dest path is evaluated relative to the destination directory
+            REMOTE_LINK_DEST+=("--link-dest=../$SNAP")
+        done <<< "$REMOTE_SNAPS"
+        if [[ ${#REMOTE_LINK_DEST[@]} -gt 0 ]]; then
+            log_mirror "Using remote deduplication against: $(echo "$REMOTE_SNAPS" | paste -sd' ')"
+        else
+            log_mirror "No earlier snapshot on the mobile device; performing full sync."
         fi
 
         # Push today's freshly created snapshot to remote
