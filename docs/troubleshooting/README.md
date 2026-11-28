@@ -208,6 +208,8 @@ pgrep -af fortis-backup || echo "not running — safe to re-run"
 
 Termux `sshd` not running, phone asleep, or host key changed. Check `nc -z <phone-tailscale-ip> 8022` and the end of `/mnt/FortisVault/Logs/mirror/mirror.log`.
 
+`Connection to <phone> closed by remote host` on every attempt, within seconds: Android's child-process limit ("phantom process" killer; XOS sets it to 8) is killing Termux's `sshd-session` and `rsync`. `adb logcat | grep "Trimming phantom"` confirms it. Turn the limit off (Developer options → **Disable child process restrictions**, or `adb shell settings put global settings_enable_monitor_phantom_procs false`); it survives reboots.
+
 No **Backup waiting** notification on the phone: the log line after "Waiting for mobile device readiness" says why.
 - `Asked 0 phone(s)` / `no phone online`: the app's connection service isn't connected. `fortis status` must show the phone **online**: open the app, set its battery mode to **Unrestricted**, allow notifications.
 - `fortis CLI not found`: install the CLI (`/usr/local/bin/fortis`).
