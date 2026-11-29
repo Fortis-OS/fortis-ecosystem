@@ -4,8 +4,10 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.fortis.mobile.R
 import com.fortis.mobile.data.Device
@@ -39,6 +41,9 @@ object SudoRequests {
     private val _pending = MutableStateFlow<Map<String, PendingSudo>>(emptyMap())
     val pending: StateFlow<Map<String, PendingSudo>> = _pending.asStateFlow()
 
+    private const val TAG = "FortisSudo"
+    private const val EXTRA_REQUEST = "request"
+
     private fun notifId(requestId: String) = 1000 + (requestId.hashCode() and 0xffff)
 
     fun show(context: Context, laptop: Device, m: JSONObject) {
@@ -64,6 +69,7 @@ object SudoRequests {
 
         val open = Intent(context, SudoApprovalActivity::class.java)
             .putExtra(SudoApprovalActivity.EXTRA_REQUEST_ID, p.requestId)
+            .putExtra(EXTRA_REQUEST, toBundle(p))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pi = PendingIntent.getActivity(context, notifId(p.requestId), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(context, EventsService.CHANNEL_SUDO)
@@ -85,6 +91,34 @@ object SudoRequests {
             .build()
         runCatching { context.getSystemService(NotificationManager::class.java).notify(notifId(p.requestId), n) }
     }
+
+    /**
+     * Put a request back from the notification's intent when the process was restarted between
+     * posting the notification and the tap (XOS freezes/kills Fortis while another app is in use,
+     * and [pending] is memory only). The intent is our own immutable PendingIntent to a
+     * non-exported activity; the laptop still checks the signed request itself.
+     */
+    fun restore(context: Context, intent: Intent) {
+        val b = intent.getBundleExtra(EXTRA_REQUEST) ?: return
+        val p = runCatching { fromBundle(b) }.getOrNull() ?: return
+        if (p.requestId != intent.getStringExtra(SudoApprovalActivity.EXTRA_REQUEST_ID)) return
+        if (p.requestId in _pending.value || p.deadlineMillis <= System.currentTimeMillis()) return
+        Log.i(TAG, "restored request ${p.requestId.take(8)} after a process restart")
+        _pending.value = _pending.value + (p.requestId to p)
+        main.postDelayed({ cancel(context.applicationContext, p.requestId) }, p.deadlineMillis - System.currentTimeMillis())
+    }
+
+    private fun toBundle(p: PendingSudo) = Bundle().apply {
+        putString("request_id", p.requestId); putString("laptop_uuid", p.laptopUuid); putString("laptop_name", p.laptopName)
+        putString("user", p.user); putString("host", p.host); putString("service", p.service); putString("tty", p.tty)
+        putString("request_json", p.requestJson); putLong("deadline", p.deadlineMillis)
+    }
+
+    private fun fromBundle(b: Bundle) = PendingSudo(
+        requestId = b.getString("request_id")!!, laptopUuid = b.getString("laptop_uuid")!!, laptopName = b.getString("laptop_name")!!,
+        user = b.getString("user")!!, host = b.getString("host")!!, service = b.getString("service")!!, tty = b.getString("tty")!!,
+        requestJson = b.getString("request_json")!!, deadlineMillis = b.getLong("deadline"),
+    )
 
     /** Remove a request (answered, cancelled by the laptop, or expired). */
     fun cancel(context: Context, requestId: String) {

@@ -33,6 +33,20 @@ Then load `extension/dist/chrome` as an unpacked extension (Developer mode) in
 Chrome/Brave, or `extension/dist/firefox/manifest.json` as a temporary add-on in
 Firefox. Release Firefox only keeps unsigned add-ons until it restarts.
 
+Unpacked in Chrome/Brave is already permanent: keep `extension/dist/chrome` where it is and
+press the reload button on the extension card after a rebuild.
+
+Firefox, permanent: Mozilla must sign it (free, unlisted, not published on the store).
+Create an API key at addons.mozilla.org (Developer Hub → Tools → Manage API Keys), save it in
+`~/.config/fortis/amo.env` (chmod 600) as `AMO_JWT_ISSUER=…` / `AMO_JWT_SECRET=…`, then
+
+```bash
+extension/sign-firefox.sh
+```
+
+and install the `.xpi` it prints from `about:addons` → gear → **Install Add-on From File…**.
+Bump `version` in `manifest.base.json` before signing a new build.
+
 ## Use
 
 - Open a login page → click the Fortis icon → **Fill**, or press **Ctrl+Shift+L**

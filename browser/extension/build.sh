@@ -22,7 +22,9 @@ firefox = dict(base, manifest_version=2,
     browser_action={"default_popup": "popup.html", "default_title": "Fortis"},
     permissions=["nativeMessaging", "storage", "activeTab", "tabs", "scripting", "declarativeNetRequest",
                  "alarms", "browsingData"] + base["content_scripts"][0]["matches"],
-    browser_specific_settings={"gecko": {"id": "fortis@fortis.local", "strict_min_version": "115.0"}})
+    browser_specific_settings={"gecko": {"id": "fortis@fortis.local", "strict_min_version": "115.0",
+        # Required by addons.mozilla.org for signing (new add-ons since Nov 2025).
+        "data_collection_permissions": {"required": ["none"]}}})
 firefox["commands"]["fill-login"]["suggested_key"] = {"default": "Ctrl+Shift+L"}
 firefox["commands"]["lock-sites"]["suggested_key"] = {"default": "Alt+Shift+L"}
 json.dump(chrome, open("dist/chrome/manifest.json", "w"), indent=2)

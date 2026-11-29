@@ -77,12 +77,14 @@ class SudoApprovalActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) // no screenshots / recents thumbnail
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
+        SudoRequests.restore(this, intent)
         requestId = intent.getStringExtra(EXTRA_REQUEST_ID)
         setContent { FortisMobileTheme { Screen() } }
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        SudoRequests.restore(this, intent)
         requestId = intent.getStringExtra(EXTRA_REQUEST_ID); status = null; busy = false
     }
 
