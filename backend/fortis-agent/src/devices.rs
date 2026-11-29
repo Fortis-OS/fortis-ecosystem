@@ -28,6 +28,9 @@ pub struct Device {
     pub approval_pubkey: String,
     pub paired_at: i64,
     pub last_seen: i64,
+    /// FCM registration token for the wake-up push (architecture §5.11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_token: Option<String>,
 }
 
 impl Device {
@@ -109,6 +112,19 @@ impl DeviceStore {
             return Ok(false);
         }
         self.save(&g)?;
+        Ok(true)
+    }
+
+    /// Set or clear a device's push token. False if the device isn't paired.
+    pub fn set_push_token(&self, id: &Uuid, token: Option<String>) -> std::io::Result<bool> {
+        let mut g = self.lock();
+        let Some(d) = g.iter_mut().find(|d| d.device_id == *id) else {
+            return Ok(false);
+        };
+        if d.push_token != token {
+            d.push_token = token;
+            self.save(&g)?;
+        }
         Ok(true)
     }
 
@@ -250,6 +266,7 @@ mod tests {
             approval_pubkey: "b".into(),
             paired_at: 1,
             last_seen: 1,
+            push_token: None,
         };
         s.add(d.clone()).unwrap();
         assert_eq!(
@@ -273,6 +290,7 @@ mod tests {
             approval_pubkey: "b".into(),
             paired_at: 1,
             last_seen: 1_000,
+            push_token: None,
         })
         .unwrap();
         let on_disk = || {
@@ -290,5 +308,35 @@ mod tests {
             s.get(&id).unwrap().last_seen,
             1_000 + SEEN_PERSIST_SECS + 60
         );
+    }
+
+    #[test]
+    fn push_token_persists_and_old_files_load() {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("paired_devices.json");
+        // A file written before push tokens existed.
+        let id = Uuid::new_v4();
+        std::fs::write(
+            &p,
+            format!(
+                r#"{{"version":1,"devices":[{{"device_id":"{id}","name":"Pixel","request_pubkey":"a","approval_pubkey":"b","paired_at":1,"last_seen":1}}]}}"#
+            ),
+        )
+        .unwrap();
+        let s = DeviceStore::load(p.clone()).unwrap();
+        assert_eq!(s.get(&id).unwrap().push_token, None);
+        assert!(s.set_push_token(&id, Some("tok:1".into())).unwrap());
+        assert_eq!(
+            DeviceStore::load(p.clone())
+                .unwrap()
+                .get(&id)
+                .unwrap()
+                .push_token
+                .as_deref(),
+            Some("tok:1")
+        );
+        assert!(s.set_push_token(&id, None).unwrap());
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("push_token"));
+        assert!(!s.set_push_token(&Uuid::new_v4(), Some("x".into())).unwrap());
     }
 }

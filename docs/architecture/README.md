@@ -61,7 +61,7 @@ Out of scope: `fortis-observe` (separate analytics project), `fortis-lock` (drop
 ### Design rules
 
 1. **One daemon owns the vault.** Only `fortis-agent` opens `vault.db` on the laptop. The desktop app, CLI and PAM module never touch the file.
-2. **Plain HTTP + WebSocket, inside Tailscale.** No gRPC. Tailscale provides transport encryption; Fortis adds request signing on top.
+2. **Plain HTTP + WebSocket, inside Tailscale.** No gRPC. Tailscale provides transport encryption; Fortis adds request signing on top. The one exception is the optional **wake-up push** (§5.11): a signed copy of a phone-facing event sent through Firebase Cloud Messaging, only so that phones whose OS freezes background apps still get sudo and backup requests. Nothing that grants access travels that way, and Fortis works without it.
 3. **The phone holds its own encrypted copy** of the vault and syncs entry by entry. It never receives the plaintext vault key or master password over the network.
 4. **Root decisions are made by root.** `pam_fortis` verifies phone signatures against a root-owned key file; the agent is only a relay.
 5. **Fail closed for access, fail open to the password prompt.** Any Fortis error denies access through Fortis but never blocks the normal `sudo` password.
@@ -166,6 +166,9 @@ device = "/dev/video10"
 [backup]
 script = "~/dev/Fortis/fortis-ecosystem/backup/fortis-backup.sh"
 log    = "/mnt/FortisVault/Logs/mirror/mirror.log"
+
+[push]                 # optional wake-up push through FCM (§5.11); off when unset
+service_account = ""   # e.g. "~/.config/fortis/fcm-service-account.json"
 ```
 
 Unknown keys are an error (the agent refuses to start and logs which key).
@@ -196,6 +199,7 @@ uninitialised ───────────────► unlocked ◄─�
 | `presence` | Desktop warning (once per absence) when a paired phone hasn't connected for 12 h — sudo approvals and phone backups depend on it |
 | `session_lock` | Lock the vault when the desktop session locks (logind `LockedHint`, security §3.5) |
 | `approvals` | Pending sudo requests from IPC, fan-out to phones via events, relay replies back |
+| `push` | Optional wake-up push: sends `sudo_request`, `sudo_cancelled` and `backup_request` frames through FCM to phones that registered a push token (§5.11) |
 | `notify` | Show mirrored phone notifications with `notify-send` |
 | `sessions` | Create, confirm, expire fingerprint-confirmed sessions; desktop notification while active |
 | `input` | Remote keyboard/mouse via `xdotool` (X11) or `ydotool` (Wayland) |
@@ -345,7 +349,7 @@ sequenceDiagram
     Note over S: Timeout, deny, bad signature, agent down → PAM_IGNORE → password prompt
 ```
 
-**How the phone receives requests without Google services:** when paired, the app runs a foreground service (persistent low-priority notification "Fortis connected") that keeps the `/api/v1/events` WebSocket open over Tailscale and reconnects with back-off. A sudo request raises a high-priority, full-screen notification.
+**How the phone receives requests:** when paired, the app runs a foreground service (persistent low-priority notification "Fortis connected") that keeps the `/api/v1/events` WebSocket open over Tailscale and reconnects with back-off. A sudo request raises a high-priority, full-screen notification. On phones whose OS freezes the app in the background regardless of battery settings (seen on Transsion XOS: Infinix, Tecno, itel), that socket is dead most of the time, so when the optional wake-up push is set up the agent also sends the same signed request through FCM (§5.11). Either path shows the same notification; the phone ignores the second copy.
 
 ### 5.5 Laptop remote (phone → laptop)
 
@@ -432,9 +436,35 @@ The phone side of backup is the Termux CLI in `mobile/cli/`, separate from the A
 | `fortis-mobile health` | Exit 0 if ready |
 | `fortis-mobile logs` / `version` | Session log / version |
 
-`fortis-backup` waits up to `MOBILE_WAIT_MINUTES` (default 15) for `status --json` to report `ready`, pushes the snapshot, then calls `stop`. The Android app's Dashboard can start backup mode with one tap (via Termux's `RUN_COMMAND` intent), so you don't have to open Termux. When the phone isn't ready, `fortis-backup` runs `fortis backup ask-phone`: the agent pushes a signed `backup_request` over the events stream and the app shows a "Backup waiting" notification. Tapping it starts backup mode the same way as the button. The request is repeated every 5 minutes while the script waits, and a desktop `notify-send` is shown as well, for when the app isn't connected.
+`fortis-backup` waits up to `MOBILE_WAIT_MINUTES` (default 15) for `status --json` to report `ready`, pushes the snapshot, then calls `stop`. The Android app's Dashboard can start backup mode with one tap (via Termux's `RUN_COMMAND` intent), so you don't have to open Termux. When the phone isn't ready, `fortis-backup` runs `fortis backup ask-phone`: the agent pushes a signed `backup_request` over the events stream and the app shows a "Backup waiting" notification. Tapping it starts backup mode the same way as the button. The request is repeated every 5 minutes while the script waits, and a desktop `notify-send` is shown as well, for when the app isn't connected. With the wake-up push (§5.11) the request also reaches a phone whose app is frozen, and `ask-phone` counts such a phone as reachable.
 
 ---
+
+### 5.11 Wake-up push (optional)
+
+Some Android builds freeze every background app a few seconds after it leaves the screen and ignore Android's own exemptions ("Unrestricted" battery, Doze allow-list, standby bucket). On XOS 16 (`com.transsion.usf`, log tag `Usf_Hiber`) this freezes Fortis about 5–10 s after leaving it, which resets the events socket, so sudo and backup requests never arrive. The freezer does let Firebase Cloud Messaging through: a high-priority push unfreezes the app (`reason:broadcast com.google.android.c2dm.intent.RECEIVE`) within milliseconds, for about 5 s, even after the app has been frozen with the phone dozing. Keeping the socket busy does not help (still frozen at more than 1 KB/s), and the same freezer stops KDE Connect and Termux.
+
+```mermaid
+sequenceDiagram
+    participant A as fortis-agent
+    participant G as FCM (Google)
+    participant M as fortis-mobile (frozen)
+
+    M->>A: POST /api/v1/push-token {token}   (signed, once per token)
+    Note over A: sudo_request / backup_request published
+    A->>M: events WebSocket (if the app is running)
+    A->>G: messages:send {token, data: {frame}, priority HIGH, ttl}
+    G->>M: data message → OS unfreezes the app (~5 s)
+    M->>M: verify agent_sig → post the same notification (dedup by request_id)
+    Note over M: Tapping it opens the app, which stays unfrozen while on screen
+```
+
+- **What is pushed:** the exact signed frame the events stream would carry (`{"msg", "agent_sig"}`, api §4) as the data field `frame`, for `sudo_request`, `sudo_cancelled` and `backup_request` only. `vault_state`, `browser_lock` and `ping` are not pushed.
+- **Priority and expiry:** `sudo_request` and `backup_request` are high priority (each one shows a notification, which Android requires for high-priority pushes not to be throttled); `sudo_cancelled` is normal priority. The push's time-to-live is the request's `expires_at`, so a phone that was offline never receives a stale request.
+- **Who gets it:** every paired device that registered a push token, whether or not its events stream looks connected: the agent cannot tell a live socket from one whose app was just frozen. The phone drops a request it already shows. A device with a token counts as reachable, so `auth_request` and `backup ask-phone` no longer fail with "no phone online" just because the socket is down.
+- **The 5-second window:** the app must post the notification inside that window and must not wait on the network. Everything needed is in the frame. Answering a sudo request happens after the user opens the notification, when the app is on screen.
+- **Set-up:** a Firebase project of the user's own. The agent reads a service-account key (`[push] service_account`, `0600`); the app is built with that project's `google-services.json` (not committed; without it the app builds with push off). Either side missing → push is off and Fortis behaves as before.
+- **Failure:** no internet on either side, Google Play services missing, or an app the user force-stopped → no push; the events stream still works while the app runs, and sudo falls back to the password prompt as always.
 
 ## 6. Technology Stack
 
@@ -450,5 +480,5 @@ The phone side of backup is the Termux CLI in `mobile/cli/`, separate from the A
 | Mobile | Kotlin, Jetpack Compose, AndroidX Biometric, Android Keystore, OkHttp, CameraX, WorkManager, minSdk 28 |
 | Remote input | `xdotool` (X11), `ydotool` (Wayland); Android `BluetoothHidDevice` for Bluetooth mode |
 | Webcam | CameraX MJPEG on the phone, `ffmpeg` + `v4l2loopback` on the laptop |
-| Network | Tailscale (WireGuard) |
+| Network | Tailscale (WireGuard); optional Firebase Cloud Messaging (HTTP v1) for the wake-up push |
 | Backup | Bash, rsync, systemd user timers |

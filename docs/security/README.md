@@ -38,6 +38,7 @@ Every rule below is written as **MUST** / **MUST NOT** / **SHOULD**. A MUST rule
 | **Replay of a captured request or approval** | Re-sends old messages | Timestamps, nonces, single-use challenge IDs (§4, §5.3) |
 | **Online guessing** | Brute-forces pairing code or master password | Attempt limits and back-off (§5.4, §3.4) |
 | **Someone on the phone's Wi-Fi** | Connects to services the phone runs | The phone's webcam stream listens only on its Tailscale address, needs a one-time token, and only accepts the paired laptop (§7.6) |
+| **Google, or anyone holding the FCM service-account key** (only with the optional wake-up push) | Sees and delays pushes; sends pushes to the app | Pushes carry only signed `sudo_request` / `sudo_cancelled` / `backup_request` frames, never secrets or vault data. The phone drops any push whose frame isn't signed by a paired agent (§5.5), so a push can't be forged. A push can't approve anything: approval needs the phone's approval key and a fingerprint, and `pam_fortis` checks the signature (§4) |
 | **Someone holding the unlocked phone, or malware that can use the request key** | Sends signed requests | Can use ordinary remote features, but **cannot start remote keyboard/mouse control or approve sudo** without a fresh fingerprint (§5.6, §4) |
 
 ### Accepted risks (out of scope)
@@ -46,6 +47,7 @@ Every rule below is written as **MUST** / **MUST NOT** / **SHOULD**. A MUST rule
 - **Same-user malware while the vault is unlocked.** Like `ssh-agent` or any desktop password manager, a process running as the user can talk to the agent while it is unlocked. Auto-lock (§3.5) limits the window. It still cannot gain root through Fortis (§4).
 - **Weak master password.** Argon2id slows guessing; it cannot save `password123`.
 - **Tailscale account compromise.** Gives network reach to the tailnet listener, but not past request signing.
+- **Metadata visible to Google with the wake-up push** (off unless set up, architecture §5.11). For each sudo request Google sees the user name, host name, PAM service and tty, the time, and the phone's push token; for a backup request only random IDs and times. Google can delay or drop pushes (Fortis then behaves as without push). A leaked service-account key lets someone send pushes that the phone drops, or notification spam at worst; revoke it in the Firebase console.
 
 ---
 
@@ -430,6 +432,7 @@ The phone **MUST NOT** store any shared secret for talking to the agent (no bear
 
 | Service | Rule |
 |---|---|
+| Wake-up push (FCM, optional) | Data-only messages from the user's own Firebase project. The app accepts only a `frame` whose `agent_sig` verifies against a paired laptop's key, handles it like the events stream, and only posts a notification: nothing runs without the user's tap and fingerprint. No listening socket; the token is sent only to paired laptops (`POST /push-token`) |
 | Events connection (foreground service, type `specialUse`) | Outgoing WebSocket only; no listening socket. Every frame's `agent_sig` is checked against the agent key pinned at pairing; failures are dropped. Restarts after reboot; can be switched off in the app (laptops then just ask for the password) |
 | Webcam stream | See §7.6 — bound to the Tailscale address, token-protected, laptop-only, stops when the screen is left or after 1 h |
 | Bluetooth HID keyboard/mouse | Uses normal Bluetooth pairing with the laptop; no network involved; only active while the remote-input screen is open |
@@ -447,7 +450,8 @@ The phone **MUST NOT** store any shared secret for talking to the agent (no bear
 | `~/.config/fortis/agent.toml` | user `0600` | Agent configuration |
 | `~/.config/fortis/agent.token` | user `0600` | Local bearer token |
 | `~/.config/fortis/agent.key` | user `0600` | Agent identity key |
-| `~/.config/fortis/paired_devices.json` | user `0600` | Paired phones (public keys only) |
+| `~/.config/fortis/paired_devices.json` | user `0600` | Paired phones (public keys and FCM push tokens) |
+| `~/.config/fortis/fcm-service-account.json` | user `0600` | Optional: FCM sender key for the wake-up push (path set in `agent.toml`) |
 | `~/.local/share/fortis/` | user `0700` | Vault files (§3.1) |
 | `$XDG_RUNTIME_DIR/fortis/` | user `0700` | Runtime directory |
 | `$XDG_RUNTIME_DIR/fortis/agent.sock` | user `0600` | IPC socket |

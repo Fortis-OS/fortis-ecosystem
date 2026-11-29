@@ -3,6 +3,30 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Wake-up push (docs/architecture §5.11) uses the user's own Firebase project. Its
+// google-services.json is not committed: it is read from $FORTIS_FCM_CONFIG or
+// ~/.config/fortis/google-services.json and turned into the string resources Firebase reads at
+// start-up (what the google-services plugin would generate). Without it, push is off.
+@Suppress("UNCHECKED_CAST")
+val fcm: Map<String, String>? = run fcm@{
+    val f = file(System.getenv("FORTIS_FCM_CONFIG") ?: "${System.getProperty("user.home")}/.config/fortis/google-services.json")
+    if (!f.isFile) return@fcm null
+    val gs = groovy.json.JsonSlurper().parse(f) as Map<String, Any>
+    val info = gs["project_info"] as Map<String, Any>
+    val client = (gs["client"] as List<Map<String, Any>>).firstOrNull {
+        ((it["client_info"] as Map<String, Any>)["android_client_info"] as Map<String, Any>)["package_name"] == "com.fortis.mobile"
+    } ?: run {
+        logger.warn("${f.path} has no Android app com.fortis.mobile: building with push off")
+        return@fcm null
+    }
+    mapOf(
+        "google_app_id" to (client["client_info"] as Map<String, Any>)["mobilesdk_app_id"] as String,
+        "gcm_defaultSenderId" to info["project_number"] as String,
+        "google_api_key" to ((client["api_key"] as List<Map<String, Any>>)[0])["current_key"] as String,
+        "project_id" to info["project_id"] as String,
+    )
+}
+
 android {
     namespace = "com.fortis.mobile"
     compileSdk {
@@ -19,6 +43,9 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        fcm?.forEach { (name, value) -> resValue("string", name, value) }
+        buildConfigField("boolean", "PUSH_ENABLED", (fcm != null).toString())
     }
 
     buildTypes {
@@ -34,6 +61,8 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
+        resValues = true
     }
 }
 
@@ -62,6 +91,9 @@ dependencies {
     // FortisMobile Dependencies
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.10.1")
+
+    // Wake-up push (FCM); inert unless built with the user's google-services.json
+    implementation("com.google.firebase:firebase-messaging:24.1.2")
 
     // ViewModel Compose
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.6.1")

@@ -386,21 +386,22 @@ fn backup_ask_phone(st: &Shared, a: &Value) -> Result<Value, ApiError> {
             .filter(|s| (60..=3600).contains(s))
             .ok_or_else(|| ApiError::bad_request("wait_secs must be 60–3600"))?,
     };
-    let phones = st.events.online_count();
+    let phones = st.phones_reachable();
     if phones == 0 {
         return Err(ApiError::unavailable("no phone online"));
     }
     let now = fortis_core::unix_now().max(0) as u64;
     let request_id = fortis_core::crypto::random_hex(16);
     log::info!("backup request {request_id} sent to {phones} phone(s)");
-    st.events.publish(
-        &st.agent_key,
-        json!({
+    crate::push::phone_event(
+        st,
+        &json!({
             "type": "backup_request",
             "request_id": request_id,
             "issued_at": now,
             "expires_at": now + wait,
         }),
+        crate::push::Wake::High { ttl_secs: wait },
     );
     Ok(json!({ "phones": phones, "expires_at": now + wait }))
 }
@@ -475,7 +476,7 @@ async fn ask_phones(
     req: ApprovalRequest,
     mut closed: watch::Receiver<bool>,
 ) -> Result<crate::hub::ApprovalReply, ApiError> {
-    if st.events.online_count() == 0 {
+    if st.phones_reachable() == 0 {
         return Err(ApiError::unavailable("no phone online"));
     }
     let timeout = Duration::from_secs(st.config.auth.approval_timeout_secs);
@@ -487,9 +488,9 @@ async fn ask_phones(
         req.host,
         req.service
     );
-    st.events.publish(
-        &st.agent_key,
-        json!({
+    crate::push::phone_event(
+        st,
+        &json!({
             "type": "sudo_request",
             "request_id": req.request_id,
             "nonce": req.nonce,
@@ -500,13 +501,18 @@ async fn ask_phones(
             "tty": req.tty,
             "expires_at": req.issued_at + timeout.as_secs(),
         }),
+        crate::push::Wake::High {
+            ttl_secs: (req.issued_at + timeout.as_secs())
+                .saturating_sub(fortis_core::unix_now().max(0) as u64),
+        },
     );
 
     let cancelled = |reason: &str| {
         st.approvals.cancel(&req.request_id);
-        st.events.publish(
-            &st.agent_key,
-            json!({ "type": "sudo_cancelled", "request_id": req.request_id, "reason": reason }),
+        crate::push::phone_event(
+            st,
+            &json!({ "type": "sudo_cancelled", "request_id": req.request_id, "reason": reason }),
+            crate::push::Wake::Normal { ttl_secs: 60 },
         );
     };
     tokio::select! {
@@ -938,6 +944,7 @@ mod tests {
             approval_pubkey: approval.public().to_base64(),
             paired_at: 0,
             last_seen: 0,
+            push_token: None,
         };
         st.devices.add(d.clone()).unwrap();
         st.events.connected(d.device_id);
@@ -997,6 +1004,7 @@ mod tests {
             approval_pubkey: approval.public().to_base64(),
             paired_at: 0,
             last_seen: 0,
+            push_token: None,
         };
         st.devices.add(d.clone()).unwrap();
         let challenge = ApprovalRequest::new(

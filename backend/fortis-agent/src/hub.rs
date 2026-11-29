@@ -63,7 +63,12 @@ pub fn sign_frame(key: &AgentKey, msg: &Value) -> String {
 
 impl EventHub {
     pub fn publish(&self, key: &AgentKey, msg: Value) {
-        let _ = self.tx.send(sign_frame(key, &msg));
+        self.publish_frame(sign_frame(key, &msg));
+    }
+
+    /// Send an already-signed frame to every connected phone.
+    pub fn publish_frame(&self, frame: String) {
+        let _ = self.tx.send(frame);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<String> {
@@ -330,6 +335,7 @@ mod tests {
             approval_pubkey: key.public().to_base64(),
             paired_at: 0,
             last_seen: 0,
+            push_token: None,
         }
     }
 

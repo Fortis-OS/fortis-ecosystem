@@ -74,6 +74,7 @@ pub fn tailnet_router(st: Shared) -> Router {
         .route("/pair", post(vault::pair))
         .route("/events", get(phone::events))
         .route("/auth/respond", post(phone::auth_respond))
+        .route("/push-token", post(phone::push_token))
         .route("/notify", post(system::notify))
         .route("/sessions", post(phone::session_create))
         .route("/sessions/{id}/confirm", post(phone::session_confirm))

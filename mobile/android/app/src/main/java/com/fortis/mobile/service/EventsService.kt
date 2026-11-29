@@ -16,11 +16,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.fortis.mobile.MainActivity
 import com.fortis.mobile.R
-import com.fortis.mobile.backup.BackupRequests
 import com.fortis.mobile.data.Device
 import com.fortis.mobile.data.DeviceRepository
 import com.fortis.mobile.network.FortisApiClient
-import com.fortis.mobile.sudo.SudoRequests
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -112,11 +110,12 @@ class EventsService : Service() {
 
     private fun handle(laptop: Device, ws: WebSocket, m: JSONObject) {
         when (m.optString("type")) {
-            "hello" -> main.post { setOnline(laptop.uuid, true) }
+            "hello" -> main.post {
+                setOnline(laptop.uuid, true)
+                PushTokens.register(laptop)
+            }
             "ping" -> ws.send(JSONObject().put("type", "pong").put("t", m.optLong("t")).toString())
-            "sudo_request" -> main.post { SudoRequests.show(this, laptop, m) }
-            "sudo_cancelled" -> main.post { SudoRequests.cancel(this, m.optString("request_id")) }
-            "backup_request" -> main.post { BackupRequests.show(this, laptop, m) }
+            else -> main.post { EventDispatch.handle(this, laptop, m) }
         }
     }
 

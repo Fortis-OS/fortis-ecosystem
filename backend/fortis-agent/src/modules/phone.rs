@@ -106,11 +106,50 @@ pub async fn auth_respond(
         d.device_id,
         b.decision.as_str()
     );
-    st.events.publish(
-        &st.agent_key,
-        json!({ "type": "sudo_cancelled", "request_id": b.request_id, "reason": "answered_elsewhere" }),
+    crate::push::phone_event(
+        &st,
+        &json!({ "type": "sudo_cancelled", "request_id": b.request_id, "reason": "answered_elsewhere" }),
+        crate::push::Wake::Normal { ttl_secs: 60 },
     );
     Ok(axum::Json(json!({ "relayed": true })))
+}
+
+// ---- Wake-up push token (architecture §5.11) --------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushTokenBody {
+    token: Option<String>,
+}
+
+/// Register (or with `null`, clear) this device's FCM token. Stored even while the agent
+/// has no push set-up, so turning it on later needs nothing from the phone.
+pub async fn push_token(
+    State(st): State<Shared>,
+    Extension(AuthedDevice(d)): Extension<AuthedDevice>,
+    ApiJson(b): ApiJson<PushTokenBody>,
+) -> ApiResult<axum::Json<Value>> {
+    if let Some(t) = &b.token
+        && !crate::push::valid_token(t)
+    {
+        return Err(ApiError::bad_request("invalid push token"));
+    }
+    let changed = d.push_token != b.token;
+    st.devices
+        .set_push_token(&d.device_id, b.token.clone())
+        .map_err(ApiError::internal)?;
+    if changed {
+        log::info!(
+            "push token of {} {}",
+            d.device_id,
+            if b.token.is_some() {
+                "registered"
+            } else {
+                "cleared"
+            }
+        );
+    }
+    Ok(axum::Json(json!({ "push": st.push.enabled() })))
 }
 
 // ---- Fingerprint-confirmed sessions ---------------------------------------------------

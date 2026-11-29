@@ -19,12 +19,17 @@ object BackupRequests {
     private const val NOTIF_ID = 60 // one at a time: a newer request replaces the older one
     private const val MIN_WAIT_MS = 60_000L
     private const val MAX_WAIT_MS = 3_600_000L
+    /** The request last shown: the same one can arrive twice (events stream and wake-up push). */
+    @Volatile private var lastRequestId: String? = null
 
     fun show(context: Context, laptop: Device, m: JSONObject) {
         val window = runCatching {
             require(m.getString("request_id").matches(Regex("[0-9a-f]{32}"))) { "bad request_id" }
             ((m.getLong("expires_at") - m.getLong("issued_at")) * 1000).coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
         }.getOrNull() ?: return
+        val id = m.getString("request_id")
+        if (id == lastRequestId) return
+        lastRequestId = id
 
         val open = Intent(context, BackupModeActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

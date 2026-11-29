@@ -331,6 +331,72 @@ async fn loopback_vault_flow() {
 }
 
 #[tokio::test]
+async fn push_token_registration() {
+    let t = tempfile::tempdir().unwrap();
+    let st = test_support::state(t.path(), |_| {});
+    let app = super::rest::tailnet_router(st.clone());
+    let phone = pair(&st, &app).await;
+    let id: uuid::Uuid = phone.id.parse().unwrap();
+
+    let (s, v) = send(
+        &app,
+        signed(
+            &phone,
+            "POST",
+            "/api/v1/push-token",
+            Some(json!({ "token": "abc:DEF-1_2" })),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["push"], false, "no service account configured in tests");
+    assert_eq!(
+        st.devices.get(&id).unwrap().push_token.as_deref(),
+        Some("abc:DEF-1_2")
+    );
+    // Push is off, so a token alone doesn't make the phone reachable.
+    assert_eq!(st.phones_reachable(), 0);
+
+    for bad in [
+        json!({ "token": "" }),
+        json!({ "token": "a b" }),
+        json!({ "token": "x", "extra": 1 }),
+    ] {
+        let (s, _) = send(
+            &app,
+            signed(&phone, "POST", "/api/v1/push-token", Some(bad.clone())),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (s, _) = send(
+        &app,
+        signed(
+            &phone,
+            "POST",
+            "/api/v1/push-token",
+            Some(json!({ "token": null })),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(st.devices.get(&id).unwrap().push_token, None);
+
+    // Unsigned requests are refused like every other phone endpoint.
+    let (s, _) = send(
+        &app,
+        tailnet_raw(
+            "POST",
+            "/api/v1/push-token",
+            json!({ "token": "t" }).to_string().into_bytes(),
+            "application/json",
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn tailnet_signed_requests() {
     let t = tempfile::tempdir().unwrap();
     let st = test_support::state(t.path(), |_| {});

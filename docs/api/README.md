@@ -296,13 +296,14 @@ No open session, expired, or wrong code → `401`. Fifth wrong attempt closes th
     "last_seen": 1731110400,
     "online": true,
     "drops_last_hour": 0,
+    "push": true,
     "request_key_fp": "a1b2c3d4e5f60718",
     "approval_key_fp": "99aa88bb77cc66dd"
   }
 ]
 ```
 
-`*_fp` = first 16 hex chars of SHA-256 of the public key. `drops_last_hour` = how many of the device's event streams ended in the last hour (kept in memory only; a phone whose OS keeps freezing the app shows dozens).
+`push` (in each entry) = the device has a push token registered. `*_fp` = first 16 hex chars of SHA-256 of the public key. `drops_last_hour` = how many of the device's event streams ended in the last hour (kept in memory only; a phone whose OS keeps freezing the app shows dozens).
 
 ### `DELETE /devices/{id}`
 
@@ -331,6 +332,26 @@ The phone opens a WebSocket (signed upgrade request). The agent sends JSON messa
 | `ping` | `t` | Every 25 s; phone replies with `{"type":"pong","t":…}` |
 
 `msg` is the event **as a JSON string**, so the phone verifies the signature over exactly the bytes it received and then parses `msg`. The phone verifies `agent_sig` against the agent key it pinned at pairing and drops anything that fails.
+
+**Wake-up push (architecture §5.11).** When `[push]` is configured, `sudo_request`, `sudo_cancelled` and `backup_request` are also sent through FCM to every device with a registered push token, as a data-only message:
+
+```json
+{ "message": { "token": "<device push token>",
+               "android": { "priority": "HIGH", "ttl": "30s" },
+               "data": { "frame": "{\"msg\":\"{…}\",\"agent_sig\":\"…\"}" } } }
+```
+
+`frame` is byte-for-byte the frame above. `priority` is `NORMAL` for `sudo_cancelled`; `ttl` is `expires_at − now` (at least 1 s; `sudo_cancelled` uses 60 s). The phone verifies `agent_sig` against each paired laptop's key and handles the message exactly as if it came over the stream; a `request_id` it already has is ignored.
+
+### `POST /push-token` (T)
+
+Register or clear this device's FCM token. Sent after pairing, whenever the token changes, and on each events `hello`.
+
+```json
+{ "token": "FCM registration token, 1–4096 chars" }
+```
+
+`{"token": null}` clears it. → `200 {"push": true}` (`false` when the agent has no `[push]` set-up; the token is stored either way). The token is kept in `paired_devices.json` and removed with the device.
 
 ### `POST /auth/respond` (T)
 
@@ -703,7 +724,7 @@ If the PAM side closes the connection first (user pressed Ctrl-C), the agent sen
 | `/sync/*` | | ✓ | |
 | `/pair` | | ✓ (no auth) | ✓ |
 | `/devices*` | ✓ | | ✓ |
-| `/events`, `/auth/respond` | | ✓ | ✓ |
+| `/events`, `/auth/respond`, `/push-token` | | ✓ | ✓ |
 | `/telemetry`, `/capabilities`, `/actions`, `/media`, `/clipboard`, `/files/*`, `/backup/logs`, `/tools/generate-password` | ✓ | ✓ | ✓ |
 | `/notify`, `/sessions*`, `/input`, `/webcam/*`, `/browser-lock*` | | ✓ | ✓ |
 

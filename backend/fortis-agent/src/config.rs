@@ -18,6 +18,7 @@ pub struct Config {
     pub input: InputConfig,
     pub webcam: WebcamConfig,
     pub backup: BackupConfig,
+    pub push: PushConfig,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -67,6 +68,14 @@ pub struct WebcamConfig {
 pub struct BackupConfig {
     pub script: String,
     pub log: String,
+}
+
+/// Optional wake-up push through FCM (architecture §5.11).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct PushConfig {
+    /// Path to the Firebase service-account key; empty = push off.
+    pub service_account: String,
 }
 
 impl Default for RestConfig {

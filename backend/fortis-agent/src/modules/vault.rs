@@ -278,6 +278,7 @@ pub async fn pair(
         approval_pubkey: appr_key.to_base64(),
         paired_at: now,
         last_seen: now,
+        push_token: None,
     };
     st.devices.add(device.clone()).map_err(ApiError::internal)?;
     log::info!("paired device {} ({})", device.device_id, device.name);
@@ -306,6 +307,7 @@ pub fn device_json(st: &Shared, d: &Device) -> Value {
         "last_seen": d.last_seen,
         "online": st.events.is_online(&d.device_id),
         "drops_last_hour": st.events.drops_last_hour(&d.device_id),
+        "push": d.push_token.is_some(),
         "request_key_fp": fp(&d.request_pubkey),
         "approval_key_fp": fp(&d.approval_pubkey),
     })

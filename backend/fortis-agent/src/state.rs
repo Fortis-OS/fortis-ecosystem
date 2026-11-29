@@ -72,6 +72,7 @@ pub struct AppState {
     pub pairing: Mutex<Option<PairingSession>>,
     pub events: EventHub,
     pub approvals: Approvals,
+    pub push: crate::push::Push,
     pub sessions: Sessions,
     pub tailnet_ip: RwLock<Option<Ipv4Addr>>,
     pub webcam: tokio::sync::Mutex<Option<tokio::process::Child>>,
@@ -94,6 +95,11 @@ impl AppState {
         let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
             .map(|s| s.trim().to_string())
             .unwrap_or_else(|_| "laptop".into());
+        let push = crate::push::Push::load(
+            (!config.push.service_account.is_empty())
+                .then(|| crate::config::expand(&paths.home, &config.push.service_account))
+                .as_deref(),
+        );
         Ok(Self {
             devices: DeviceStore::load(paths.devices_file())?,
             browser_lock: crate::modules::browser_lock::BrowserLock::load(
@@ -107,6 +113,7 @@ impl AppState {
             pairing: Mutex::new(None),
             events: EventHub::default(),
             approvals: Approvals::default(),
+            push,
             sessions: Sessions::default(),
             tailnet_ip: RwLock::new(None),
             webcam: tokio::sync::Mutex::new(None),
@@ -115,6 +122,21 @@ impl AppState {
             nonces: Mutex::new(HashMap::new()),
             notify_last: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Paired devices a phone-facing request can reach: an open events stream, or a push
+    /// token while the wake-up push is set up (architecture §5.11).
+    pub fn phones_reachable(&self) -> usize {
+        let pushable = if self.push.enabled() {
+            self.devices
+                .list()
+                .iter()
+                .filter(|d| d.push_token.is_some() && !self.events.is_online(&d.device_id))
+                .count()
+        } else {
+            0
+        };
+        self.events.online_count() + pushable
     }
 
     pub fn vault_paths(&self) -> VaultPaths {
