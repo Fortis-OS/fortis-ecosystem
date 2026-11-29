@@ -44,6 +44,15 @@ MEMORIES=(
 #   ssh-keyscan -p $MOBILE_PORT $MOBILE_IP >> ~/.ssh/known_hosts_fortis_mobile
 MOBILE_IP="100.x.x.x"
 MOBILE_PORT="8022"
+# Optional: a faster path when the laptop is on the phone's own Wi-Fi hotspot. Tailscale
+# then often relays every byte through a DERP server over the phone's mobile data, which is
+# slow and drops mid-push. Name the hotspot here and, while the laptop is on it, the backup
+# connects to the phone directly (it is the hotspot's gateway), falling back to MOBILE_IP.
+# MOBILE_LAN_IP pins the direct address instead of reading the gateway (rarely needed:
+# Android picks a new hotspot subnet each time). The host key pinned for MOBILE_IP is used
+# for both addresses.
+MOBILE_HOTSPOT_SSID=""
+MOBILE_LAN_IP=""
 # How long the backup waits for the phone (minutes, 1–60). While waiting it asks the
 # phone every 5 minutes via `fortis backup ask-phone` (a notification to tap).
 MOBILE_WAIT_MINUTES=15

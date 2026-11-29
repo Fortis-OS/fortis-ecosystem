@@ -21,6 +21,8 @@ Old snapshots beyond the retention window are pruned locally before any data is 
 ### Phase D: Remote Off-Site Sync (Tailscale)
 If `MOBILE_IP` and `MOBILE_PORT` are configured, today's cleaned snapshot is pushed to your mobile device over SSH via your Tailscale network, providing an off-site copy.
 
+If the laptop is on the phone's own Wi-Fi hotspot, set `MOBILE_HOTSPOT_SSID` to that hotspot's name. While connected to it, the push goes straight to the phone (the hotspot's gateway) instead of through Tailscale, which in that setup tends to relay everything through a DERP server over the phone's mobile data and drop mid-transfer. When the direct address doesn't answer it falls back to `MOBILE_IP`; the log line `Phone path: ...` says which one is in use.
+
 ---
 
 ## 📂 Data Categories & Retention

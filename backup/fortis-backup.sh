@@ -51,6 +51,9 @@ SECRETS=()
 MEMORIES=()
 MOBILE_IP=""
 MOBILE_PORT=""
+# Direct path when the laptop is on the phone's own hotspot (see pick_mobile_host).
+MOBILE_HOTSPOT_SSID=""
+MOBILE_LAN_IP=""
 MOBILE_WAIT_MINUTES=15
 # How many of the phone's newest earlier snapshots the push hard-links against (rsync allows 20).
 REMOTE_LINK_DEST_MAX=4
@@ -426,7 +429,7 @@ if [[ ! -d "$DAILY_SNAP_DIR" ]]; then
 
         # Fix #16: Verify the snapshot directory was actually populated.
         # An empty snapshot directory means rsync silently wrote nothing — worse than no snapshot.
-        SNAP_FILE_COUNT=$(find "$DAILY_SNAP_DIR" -mindepth 1 | head -n 1)
+        SNAP_FILE_COUNT=$(find "$DAILY_SNAP_DIR" -mindepth 1 -print -quit 2>/dev/null)
         if [[ -z "$SNAP_FILE_COUNT" ]]; then
             log_daily "✖ Post-snapshot verification FAILED: snapshot directory is empty ($DAILY_SNAP_DIR)"
             log_mirror "FortisGIT: Daily Snapshot EMPTY — possible silent rsync failure."
@@ -487,7 +490,7 @@ if [[ "$DAY_OF_WEEK" -eq 7 ]]; then
         log_weekly "Weekly Memories: $WEEKLY_SUCCESS / $WEEKLY_EXPECTED snapshotted"
 
         # Fix #16: Verify the weekly snapshot directory was actually populated.
-        WEEKLY_SNAP_FILE_COUNT=$(find "$WEEKLY_SNAP_DIR" -mindepth 1 | head -n 1)
+        WEEKLY_SNAP_FILE_COUNT=$(find "$WEEKLY_SNAP_DIR" -mindepth 1 -print -quit 2>/dev/null)
         if [[ -z "$WEEKLY_SNAP_FILE_COUNT" ]]; then
             log_weekly "✖ Post-snapshot verification FAILED: weekly snapshot directory is empty ($WEEKLY_SNAP_DIR)"
             log_mirror "FortisGIT: Weekly Snapshot EMPTY — possible silent rsync failure."
@@ -541,9 +544,42 @@ if [[ -n "${MOBILE_IP:-}" && -n "${MOBILE_PORT:-}" ]]; then
         -o "StrictHostKeyChecking=yes"
         -o "UserKnownHostsFile=$HOME/.ssh/known_hosts_fortis_mobile"
         -o "ConnectTimeout=5"
+        -o "HostKeyAlias=[$MOBILE_IP]:$MOBILE_PORT"
     )
     # Build the SSH command string needed by rsync's -e flag
-    SSH_CMD_STR="ssh -p $MOBILE_PORT -i $HOME/.ssh/fortis_mobile -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts_fortis_mobile -o ConnectTimeout=5"
+    SSH_CMD_STR="ssh -p $MOBILE_PORT -i $HOME/.ssh/fortis_mobile -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts_fortis_mobile -o ConnectTimeout=5 -o HostKeyAlias=[$MOBILE_IP]:$MOBILE_PORT"
+
+    # Which address reaches the phone. When the laptop is on the phone's own hotspot, Tailscale
+    # often cannot connect the two directly and relays every byte through a DERP server over the
+    # phone's mobile data: slow, and it drops mid-push (seen 2026-11-29: rsync io timeouts and
+    # "connect ... timed out"). The phone is that hotspot's gateway, so use its address directly
+    # when sshd answers there, and Tailscale ($MOBILE_IP) otherwise. HostKeyAlias above checks
+    # the phone's key as pinned for $MOBILE_IP whichever address is used.
+    mobile_lan_ip() {
+        if [[ -n "${MOBILE_LAN_IP:-}" ]]; then echo "$MOBILE_LAN_IP"; return 0; fi
+        [[ -n "${MOBILE_HOTSPOT_SSID:-}" ]] && command -v nmcli >/dev/null 2>&1 || return 0
+        local ssid
+        ssid=$(nmcli -t -f ACTIVE,SSID dev wifi list --rescan no 2>/dev/null \
+            | awk '/^yes:/ { sub(/^yes:/, ""); gsub(/\\:/, ":"); print; exit }')
+        [[ "$ssid" == "$MOBILE_HOTSPOT_SSID" ]] || return 0
+        ip -4 route show default 2>/dev/null | awk '{ print $3; exit }'
+    }
+    MOBILE_HOST="$MOBILE_IP"
+    pick_mobile_host() {
+        local lan new="$MOBILE_IP"
+        lan=$(mobile_lan_ip)
+        if [[ -n "$lan" ]] && nc -z -w 2 "$lan" "$MOBILE_PORT" 2>/dev/null; then
+            new="$lan"
+        fi
+        if [[ "$new" != "$MOBILE_HOST" ]]; then
+            if [[ "$new" == "$MOBILE_IP" ]]; then
+                log_mirror "Phone path: Tailscale ($MOBILE_IP)."
+            else
+                log_mirror "Phone path: direct over its hotspot ($new), not the Tailscale relay."
+            fi
+            MOBILE_HOST="$new"
+        fi
+    }
 
     REMOTE_AVAILABLE=0
     # Holding loop: one check every 10 s for MOBILE_WAIT_MINUTES (default 15, 1–60).
@@ -554,9 +590,10 @@ if [[ -n "${MOBILE_IP:-}" && -n "${MOBILE_PORT:-}" ]]; then
     WAIT_CHECKS=$(( MOBILE_WAIT_MINUTES * 6 ))
     for ((i=1; i<=WAIT_CHECKS; i++)); do
         # 1. Check if SSH is accessible at all
-        if nc -z -w 3 "$MOBILE_IP" "$MOBILE_PORT" 2>/dev/null; then
+        pick_mobile_host
+        if nc -z -w 3 "$MOBILE_HOST" "$MOBILE_PORT" 2>/dev/null; then
             # Note: We must use the absolute path because non-interactive SSH does not load ~/.bashrc
-            STATUS_JSON=$(ssh "${SSH_OPTS[@]}" "$MOBILE_IP" "bash /data/data/com.termux/files/home/.local/bin/fortis-mobile status --json" 2>&1)
+            STATUS_JSON=$(ssh "${SSH_OPTS[@]}" "$MOBILE_HOST" "bash /data/data/com.termux/files/home/.local/bin/fortis-mobile status --json" 2>&1)
             STATUS_RC=$?
             if [[ $STATUS_RC -eq 0 ]]; then
                 READY=$(echo "$STATUS_JSON" | jq -r '.ready')
@@ -616,7 +653,7 @@ if [[ -n "${MOBILE_IP:-}" && -n "${MOBILE_PORT:-}" ]]; then
         # the next push would otherwise copy everything again. rsync takes each unchanged file
         # from the first --link-dest that has it; a half-synced snapshot is still a valid source.
         REMOTE_LINK_DEST=()
-        REMOTE_SNAPS=$(ssh "${SSH_OPTS[@]}" "$MOBILE_IP" "ls -1 ~/FortisVault/Daily 2>/dev/null" 2>/dev/null \
+        REMOTE_SNAPS=$(ssh "${SSH_OPTS[@]}" "$MOBILE_HOST" "ls -1 ~/FortisVault/Daily 2>/dev/null" 2>/dev/null \
             | tr -d '\r' | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' | grep -vx "$TODAY" | sort -r \
             | head -n "$REMOTE_LINK_DEST_MAX" || true)
         while IFS= read -r SNAP; do
@@ -647,18 +684,19 @@ if [[ -n "${MOBILE_IP:-}" && -n "${MOBILE_PORT:-}" ]]; then
                     # Wait up to 60s for the phone's sshd to come back before retrying.
                     log_mirror "Retrying remote sync (attempt $attempt/$REMOTE_MAX_ATTEMPTS)..."
                     for ((w=1; w<=6; w++)); do
-                        nc -z -w 3 "$MOBILE_IP" "$MOBILE_PORT" 2>/dev/null && break
+                        pick_mobile_host
+                        nc -z -w 3 "$MOBILE_HOST" "$MOBILE_PORT" 2>/dev/null && break
                         sleep 10
                     done
                 fi
 
                 # Ensure target directory exists on remote
-                ssh "${SSH_OPTS[@]}" "$MOBILE_IP" "mkdir -p ~/FortisVault/Daily/$TODAY" 2>/dev/null
+                ssh "${SSH_OPTS[@]}" "$MOBILE_HOST" "mkdir -p ~/FortisVault/Daily/$TODAY" 2>/dev/null
 
                 rsync -rlt --omit-dir-times --timeout=60 --partial-dir=.rsync-partial \
                     "${REMOTE_LINK_DEST[@]+"${REMOTE_LINK_DEST[@]}"}" -e "$SSH_CMD_STR" \
                     "$BACKUP_ROOT/FortisGIT/Daily/$TODAY/" \
-                    "$MOBILE_IP:~/FortisVault/Daily/$TODAY/" 2>>"$MIRROR_LOG"
+                    "$MOBILE_HOST:~/FortisVault/Daily/$TODAY/" 2>>"$MIRROR_LOG"
                 RSYNC_RC=$?
 
                 if [[ $RSYNC_RC -eq 0 ]]; then
@@ -676,12 +714,12 @@ if [[ -n "${MOBILE_IP:-}" && -n "${MOBILE_PORT:-}" ]]; then
 
         # Prune older remote snapshots on mobile device (retain last 7 days) to prevent storage exhaustion
         log_mirror "Cleaning up old remote snapshots on mobile (retention: 7 days)..."
-        ssh "${SSH_OPTS[@]}" "$MOBILE_IP" \
+        ssh "${SSH_OPTS[@]}" "$MOBILE_HOST" \
             "find ~/FortisVault/Daily -maxdepth 1 -mindepth 1 -type d -mtime +7 -exec rm -rf {} + 2>/dev/null || true"
         log_mirror "✔ Remote cleanup complete."
         
         # Stop Backup Mode on the phone to release wake lock and shut down sshd
-        ssh "${SSH_OPTS[@]}" "$MOBILE_IP" "bash /data/data/com.termux/files/home/.local/bin/fortis-mobile stop" >/dev/null 2>&1 || true
+        ssh "${SSH_OPTS[@]}" "$MOBILE_HOST" "bash /data/data/com.termux/files/home/.local/bin/fortis-mobile stop" >/dev/null 2>&1 || true
         log_mirror "Told mobile device to stop Backup Mode." 
     else
         log_mirror "✖ Mobile device did not come online after $MOBILE_WAIT_MINUTES minutes. Skipping Remote Sync."
